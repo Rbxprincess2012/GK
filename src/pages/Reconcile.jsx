@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Printer, FileCheck2 } from 'lucide-react'
 import { useOrdersStore } from '@/store/ordersStore'
 import { useDriversStore } from '@/store/driversStore'
+import { useVehiclesStore } from '@/store/vehiclesStore'
 import { useToast } from '@/components/admin/Toast'
 import { clientLegal, streetLine, objectLine, isCash, fmtMoney } from '@/lib/orderUi'
 import { DateField } from '@/components/admin/DateField'
@@ -22,6 +23,7 @@ function dateLabelFull(d10) {
 export default function Reconcile({ embedded = false }) {
   const { queryOrders } = useOrdersStore()
   const { drivers, fetchDrivers } = useDriversStore()
+  const { vehicles, fetchVehicles } = useVehiclesStore()
   const toast = useToast()
 
   const firstOfMonth = () => { const d = new Date(); d.setDate(1); return ymd(d) }
@@ -32,11 +34,18 @@ export default function Reconcile({ embedded = false }) {
   const [meta, setMeta] = useState(null)     // зафиксированные водитель/период на момент формирования
   const [loading, setLoading] = useState(false)
 
-  useEffect(() => { fetchDrivers() }, [fetchDrivers])
+  useEffect(() => { fetchDrivers(); fetchVehicles() }, [fetchDrivers, fetchVehicles])
 
   const activeDrivers = drivers
     .filter((d) => d.is_active)
     .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ru'))
+
+  // Машина из справочника в виде «модель · госномер»; нет в справочнике — «—».
+  const vehicleLabel = (id) => {
+    const v = vehicles.find((x) => x.id === id)
+    if (!v) return '—'
+    return v.model ? `${v.model} · ${v.gov_number}` : v.gov_number
+  }
 
   const build = async () => {
     if (!driverId || !from || !to) return
@@ -107,7 +116,7 @@ export default function Reconcile({ embedded = false }) {
                 </div>
                 <div className="recon-driver">
                   <div><b>Водитель:</b> {meta?.driver?.name || '—'}</div>
-                  {meta?.driver?.default_vehicle_id && <div><b>Машина:</b> №{meta.driver.default_vehicle_id}</div>}
+                  {meta?.driver?.default_vehicle_id && <div><b>Машина:</b> {vehicleLabel(meta.driver.default_vehicle_id)}</div>}
                   <div><b>Заявок:</b> {list.length}</div>
                 </div>
               </div>
