@@ -18,4 +18,11 @@ RUN printf 'VITE_API_URL=%s\n' "$VITE_API_URL" > .env.production && npm run buil
 # Базовый образ — заранее собранный Caddy с плагином (deploy/Dockerfile.caddy).
 FROM dispatcher-caddy:local
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
+# Timeweb публикует DNS-записи дольше двух минут, отведённых Caddy на ожидание, —
+# поэтому Caddyfile превращается в JSON и ожидание увеличивается (в Caddyfile такой настройки нет).
+# shortcut: подстановок ровно две (Let's Encrypt и ZeroSSL); если список центров в Caddyfile изменится — поправить проверку
+RUN caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile \
+      | sed 's/"dns":{/"dns":{"propagation_timeout":"900s",/g' > /etc/caddy/caddy.json \
+    && [ "$(grep -o '"propagation_timeout"' /etc/caddy/caddy.json | wc -l)" -eq 2 ]
+CMD ["caddy", "run", "--config", "/etc/caddy/caddy.json"]
 COPY --from=build /app/dist /srv/admin
