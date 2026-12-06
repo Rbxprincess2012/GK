@@ -4,7 +4,7 @@ import { db } from '../src/db.js'
 const TABLES = [
   'order_item_containers', 'attachments', 'container_movements', 'order_items',
   'order_subtasks', 'client_messages', 'order_drafts', 'orders',
-  'route_stops', 'routes', 'invoices', 'shifts', 'outbox', 'inbound_messages', 'channels',
+  'route_stops', 'routes', 'invoices', 'waybills', 'shifts', 'outbox', 'inbound_messages', 'channels',
   'containers', 'objects', 'streets', 'drivers', 'vehicle_container_types', 'vehicles', 'clients',
   'container_types', 'districts', 'settings', 'app_sessions', 'company_payments', 'companies', 'users',
 ]

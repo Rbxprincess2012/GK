@@ -68,4 +68,16 @@ describe('shifts', () => {
     expect(withOdo.odometer_start).toBe(5000)
     expect(await db('shifts').where({ driver_id: d.id, date: '2026-06-04' })).toHaveLength(0)
   })
+
+  it('миграция 053: время и заправка смены, листы', async () => {
+    const d = await driver('Иванов')
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-06', shift_type: 'day', status: 'present', odometer_start: 10, started_at: db.fn.now(), fuel_added: '20.00' })
+    const [v] = await db('vehicles').insert({ gov_number: 'А001АА' }).returning('*')
+    const [w] = await db('waybills').insert({ vehicle_id: v.id, month: '2026-12-01', year: 2026, number: 1 }).returning('*')
+    const row = await db('shifts').where({ driver_id: d.id }).first()
+    expect(row.fuel_added).toBe('20.00')
+    expect(row.started_at).not.toBeNull()
+    expect(w.closed).toBeNull()
+    await expect(db('waybills').insert({ vehicle_id: v.id, month: '2026-12-01', year: 2026, number: 2 })).rejects.toThrow()
+  })
 })
