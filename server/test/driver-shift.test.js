@@ -74,4 +74,22 @@ describe('driverShift', () => {
     await expect(finishShift(d.id, { odometerEnd: 1700 })).rejects.toMatchObject({ status: 409, message: 'not_on_shift' })
     expect((await db('shifts').where({ driver_id: d.id }).first()).odometer_end).toBe(1620)
   })
+
+  it('goOnShift при открытой смене за прошлый день → 409 already_on_shift, вторая смена не создаётся', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    await goOnShift(d.id, { date: '2026-06-08', vehicleId: v.id, odometerStart: 1500 })
+    await expect(goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1700 }))
+      .rejects.toMatchObject({ status: 409, message: 'already_on_shift' })
+    expect(await db('shifts').where({ driver_id: d.id })).toHaveLength(1)
+  })
+
+  it('finishShift закрывает ровно одну открытую смену — самую раннюю', async () => {
+    const d = await mkDriver()
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-05', shift_type: 'day', status: 'present', odometer_start: 1000 })
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-07', shift_type: 'day', status: 'present', odometer_start: 1200 })
+    const row = await finishShift(d.id, { odometerEnd: 1300 })
+    expect(row.date).toBe('2026-06-05')
+    expect(row.odometer_end).toBe(1300)
+    expect((await db('shifts').where({ driver_id: d.id, date: '2026-06-07' }).first()).odometer_end).toBeNull()
+  })
 })
