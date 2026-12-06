@@ -37,6 +37,26 @@ describe('shifts', () => {
     expect(res.body[0].name).toBe('Петров')
   })
 
+  it('отсутствие поверх открытой смены → 409 shift_is_open', async () => {
+    const d = await driver('Иванов')
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-05', shift_type: 'day', status: 'present', odometer_start: 5000 })
+    const res = await request(app).put('/api/shifts')
+      .send({ driver_id: d.id, date: '2026-06-05', shift_type: 'day', status: 'absent' }).expect(409)
+    expect(res.body.error).toBe('shift_is_open')
+    expect((await db('shifts').where({ driver_id: d.id, date: '2026-06-05' }).first()).status).toBe('present')
+  })
+
+  it('отсутствие ставится поверх смены без выезда и поверх завершённой', async () => {
+    const d = await driver('Иванов')
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-06', shift_type: 'day', status: 'present' })
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-07', shift_type: 'day', status: 'present', odometer_start: 5000, odometer_end: 5100 })
+    await request(app).put('/api/shifts').send({ driver_id: d.id, date: '2026-06-06', shift_type: 'day', status: 'absent' }).expect(200)
+    await request(app).put('/api/shifts').send({ driver_id: d.id, date: '2026-06-07', shift_type: 'day', status: 'absent' }).expect(200)
+    // «График»: Выходной → Болеет → Смена — завершённая смена с пробегом возвращается в present, а не удаляется
+    await request(app).delete('/api/shifts?driver_id=' + d.id + '&date=2026-06-07&shift_type=day').expect(204)
+    expect((await db('shifts').where({ driver_id: d.id, date: '2026-06-07' }).first()).status).toBe('present')
+  })
+
   it('удаление не трогает смену с пробегом: возвращает status present', async () => {
     const d = await driver('Иванов')
     await db('shifts').insert({ driver_id: d.id, date: '2026-06-03', shift_type: 'day', status: 'present', odometer_start: 5000 })

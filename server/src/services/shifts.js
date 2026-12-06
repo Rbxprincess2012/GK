@@ -1,6 +1,14 @@
 import { db } from '../db.js'
 
 export async function upsertShift(data) {
+  // Открытая смена (есть пробег на старте, конца нет) — водитель в рейсе: отсутствие сверху не ставим
+  if (ABSENCE.includes(data.status)) {
+    const row = await db('shifts')
+      .where({ driver_id: data.driver_id, date: data.date, shift_type: data.shift_type }).first()
+    if (row && row.odometer_start != null && row.odometer_start !== '' && row.odometer_end == null) {
+      throw Object.assign(new Error('shift_is_open'), { status: 409 })
+    }
+  }
   const [row] = await db('shifts')
     .insert(data)
     .onConflict(['driver_id', 'date', 'shift_type'])

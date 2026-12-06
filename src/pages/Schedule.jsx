@@ -64,7 +64,11 @@ export default function Schedule() {
 
   const place = async (driverId, date, status = 'present') => {
     try { await upsertShift({ driver_id: driverId, date, shift_type: shiftType, status }); reload() }
-    catch { toast.error('Не удалось обновить смену') }
+    catch (e) {
+      toast.error(e?.response?.data?.error === 'shift_is_open'
+        ? 'Водитель сейчас на смене — сначала завершите смену в боте'
+        : 'Не удалось обновить смену')
+    }
   }
   const remove = async (driverId, date) => {
     try { await removeShift(driverId, date, shiftType); reload() } catch { toast.error('Не удалось убрать') }
