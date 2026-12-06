@@ -406,13 +406,15 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
       return ctx.reply(`Машина: ${vehLabel(v)}. Теперь введите пробег на старте смены (км):`)
     }
     if (data === 'fin') {
-      if (!(await isOnShift(driverId))) return ctx.reply('Вы не на смене.')
+      if (!(await isOnShift(driverId))) { ctx.session.step = null; ctx.session.data = {} // отказ — ввод не ждём
+        return ctx.reply('Вы не на смене.') }
       ctx.session.data = {} // свежий шаг — подтверждение пробега не переносится
       ctx.session.step = 'odo_end'
       return ctx.reply('Введите пробег в конце смены (км):')
     }
     if (data === 'fuel') {
-      if (!(await isOnShift(driverId))) return ctx.reply('Вы не на смене — заправку отмечают на смене.')
+      if (!(await isOnShift(driverId))) { ctx.session.step = null; ctx.session.data = {}
+        return ctx.reply('Вы не на смене — заправку отмечают на смене.') }
       ctx.session.data = {}
       ctx.session.step = 'fuel'
       return ctx.reply('Сколько литров заправили? Напишите число, например 20 или 15,5.')
@@ -524,8 +526,9 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
       try {
         await goOnShift(driverId, { date: today(), vehicleId: ctx.session.data?.vehicleId ?? null, odometerStart: km })
       } catch (e) {
-        if (e?.message === 'already_on_shift') return ctx.reply('Сначала завершите смену.')
-        if (e?.message === 'shift_closed') return ctx.reply('За сегодня смена уже завершена. Нужно исправить пробег — напишите менеджеру.')
+        // отказ — выходим из шага, чтобы следующее сообщение не попало в мёртвый ввод
+        if (e?.message === 'already_on_shift') { ctx.session.step = null; ctx.session.data = {}; return ctx.reply('Сначала завершите смену.') }
+        if (e?.message === 'shift_closed') { ctx.session.step = null; ctx.session.data = {}; return ctx.reply('За сегодня смена уже завершена. Нужно исправить пробег — напишите менеджеру.') }
         throw e
       }
       ctx.session.step = null
@@ -537,7 +540,7 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
       const km = parseOdometer(text)
       if (km == null) return ctx.reply('Введите целое число километров, например 56560:')
       const open = await openShift(driverId)
-      if (!open) return ctx.reply('Вы не на смене.')
+      if (!open) { ctx.session.step = null; ctx.session.data = {}; return ctx.reply('Вы не на смене.') }
       // Меньше старта — отказ всегда; подозрительно много за смену — переспрос один раз.
       const chk = checkOdometerEnd(open, km, { confirmed: !!ctx.session.data?.confirmed })
       if (!chk.ok && chk.code === 'below_start') {
@@ -548,7 +551,7 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
         return ctx.reply(`Получается ${chk.km} км за смену — верно? Напишите пробег ещё раз.`)
       }
       try { await finishShift(driverId, { odometerEnd: km }) }
-      catch { return ctx.reply('Вы не на смене.') }
+      catch { ctx.session.step = null; ctx.session.data = {}; return ctx.reply('Вы не на смене.') }
       ctx.session.step = null
       await ctx.reply(`Смена завершена: ${hhmm()}, одометр ${km}, за смену ${km - open.odometer_start} км.`)
       const drvEnd = await db('drivers').where({ id: driverId }).first()
@@ -559,7 +562,7 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
       if (litres == null) return ctx.reply('Нужно число литров, например 20 или 15,5. Напишите ещё раз.')
       let row
       try { row = await addFuel(driverId, litres) }
-      catch { return ctx.reply('Вы не на смене — заправку отмечают на смене.') }
+      catch { ctx.session.step = null; ctx.session.data = {}; return ctx.reply('Вы не на смене — заправку отмечают на смене.') }
       ctx.session.step = null
       // {литры} — как ввёл водитель (точку показываем запятой); {сумма} — итог из БД без нулей.
       const shown = String(text).replace('.', ',')
