@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { db } from '../src/db.js'
 import { resetDb } from './reset.js'
-import { goOnShift, finishShift } from '../src/services/driverShift.js'
+import { goOnShift, finishShift, openShift, addFuel, parseOdometer, parseLitres, checkOdometerStart, checkOdometerEnd } from '../src/services/driverShift.js'
 
 beforeEach(resetDb)
 afterAll(() => db.destroy())
@@ -91,5 +91,64 @@ describe('driverShift', () => {
     expect(row.date).toBe('2026-06-05')
     expect(row.odometer_end).toBe(1300)
     expect((await db('shifts').where({ driver_id: d.id, date: '2026-06-07' }).first()).odometer_end).toBeNull()
+  })
+
+  it('goOnShift пишет started_at, openShift возвращает открытую смену', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    expect(await openShift(d.id)).toBeNull()
+    const row = await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
+    expect(row.started_at).not.toBeNull()
+    expect((await openShift(d.id)).odometer_start).toBe(1500)
+  })
+
+  it('finishShift пишет finished_at, после него открытой смены нет', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
+    const row = await finishShift(d.id, { odometerEnd: 1620 })
+    expect(row.finished_at).not.toBeNull()
+    expect(await openShift(d.id)).toBeNull()
+    expect((await db('vehicles').where({ id: v.id }).first()).mileage).toBe(1620)
+  })
+
+  it('parseOdometer: целые километры, пробелы убирает', () => {
+    expect(parseOdometer('56560')).toBe(56560)
+    expect(parseOdometer('56 560')).toBe(56560)
+    for (const bad of ['-5', '12.5', 'abc', '']) expect(parseOdometer(bad)).toBeNull()
+  })
+
+  it('parseLitres: запятая, точка и пробел равнозначны; не число, ноль и минус — отказ', () => {
+    expect(parseLitres('20')).toBe(20)
+    expect(parseLitres('15,5')).toBe(15.5)
+    expect(parseLitres('15.5')).toBe(15.5)
+    expect(parseLitres(' 20 ')).toBe(20)
+    for (const bad of ['0', '-5', '−5', 'двадцать', 'abc', '']) expect(parseLitres(bad)).toBeNull()
+  })
+
+  it('checkOdometerEnd: меньше старта — отказ, больше 800 км за смену — переспрос, подтверждение пропускает', () => {
+    const shift = { odometer_start: 56440 }
+    expect(checkOdometerEnd(shift, 56000)).toEqual({ ok: false, code: 'below_start', start: 56440 })
+    expect(checkOdometerEnd(shift, 65440)).toEqual({ ok: false, code: 'too_long', km: 9000 })
+    expect(checkOdometerEnd(shift, 65440, { confirmed: true })).toEqual({ ok: true })
+    expect(checkOdometerEnd(shift, 56560)).toEqual({ ok: true })
+  })
+
+  it('checkOdometerStart: меньше последнего пробега машины — переспрос, подтверждение пропускает', async () => {
+    const v = await mkVehicle() // mileage 1000, смен нет
+    expect(await checkOdometerStart(v.id, 900)).toEqual({ ok: false, code: 'below_previous', previous: 1000 })
+    expect(await checkOdometerStart(v.id, 900, { confirmed: true })).toEqual({ ok: true })
+    expect(await checkOdometerStart(v.id, 1500)).toEqual({ ok: true })
+  })
+
+  it('addFuel складывает заправки за смену в сотых литра', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
+    await addFuel(d.id, 20)
+    const row = await addFuel(d.id, 15.5)
+    expect(String(row.fuel_added)).toBe('35.50')
+  })
+
+  it('addFuel без открытой смены → 409 not_on_shift', async () => {
+    const d = await mkDriver()
+    await expect(addFuel(d.id, 20)).rejects.toMatchObject({ status: 409, message: 'not_on_shift' })
   })
 })
