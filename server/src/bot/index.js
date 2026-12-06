@@ -3,7 +3,7 @@ import { db } from '../db.js'
 import { config } from '../config.js'
 import { pgStorage } from './sessionStore.js'
 import { bindByCode, resolveDriverByChat } from '../services/driverAuth.js'
-import { goOnShift, finishShift } from '../services/driverShift.js'
+import { goOnShift, finishShift, openShift, addFuel, parseOdometer, parseLitres, checkOdometerStart, checkOdometerEnd } from '../services/driverShift.js'
 import { shiftGreeting, shiftFarewell, startGreeting } from './greetings.js'
 import { ordersForDriver, orderCardForDriver } from '../services/driverScope.js'
 import { markSubtask, commitOrderByDriver } from '../services/subtasks.js'
@@ -22,6 +22,7 @@ const REASONS = [
 const reasonLabel = (c) => (REASONS.find((r) => r[0] === c)?.[1] || c)
 
 const pad = (n) => String(n).padStart(2, '0')
+const hhmm = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}` }
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 const today = () => ymd(new Date())
 const tomorrow = () => { const d = new Date(); d.setDate(d.getDate() + 1); return ymd(d) }
@@ -29,9 +30,9 @@ const dmOf = (s) => { const [, m, d] = s.split('-'); return `${d}.${m}` } // yyy
 const vehLabel = (v) => (v ? `${v.model ? `${v.model} · ` : ''}${v.gov_number || '—'}` : '—') // модель · госномер
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
+// На смене = есть открытая смена (present, пробег на старте есть, конца нет) — за любую дату.
 async function isOnShift(driverId) {
-  const row = await db('shifts').where({ driver_id: driverId, date: today(), status: 'present' }).whereNull('odometer_end').first()
-  return !!row
+  return (await openShift(driverId)) !== null
 }
 
 // ── Рендер заявки: заголовок (объект/участок/адрес-ссылка) + позиции + команда на базу ──
@@ -145,7 +146,7 @@ function menuKeyboard(onShift) {
   kb.text(`📋 Задачи на сегодня (${dmOf(today())})`, 'tasks').row()
   kb.text(`🗓 Задачи на завтра (${dmOf(tomorrow())})`, 'tomorrow').row()
   kb.text('📅 Задачи на дату…', 'datepick').row()
-  if (onShift) kb.text('🏁 Завершить смену', 'fin')
+  if (onShift) { kb.text('⛽ Заправка', 'fuel').row(); kb.text('🏁 Завершить смену', 'fin') }
   else kb.text('🚐 Вышел на смену', 'shift')
   return kb
 }
@@ -185,13 +186,13 @@ async function dateGridKeyboard(driverId, days = 14) {
 // со строкой статуса и клавиатурой (а не отдельным reply), чтобы не плодить два сообщения.
 async function sendMenu(ctx, greeting = '') {
   ctx.session.nav = ['menu'] // меню — корень навигации
-  const onShift = await isOnShift(ctx.session.driverId)
+  // Машина — из открытой смены (не «за сегодня»: смена может тянуться с прошлой даты).
+  const sh = await openShift(ctx.session.driverId)
+  const onShift = sh !== null
   let veh = ''
-  if (onShift) {
-    const sh = await db('shifts as s').leftJoin('vehicles as v', 'v.id', 's.vehicle_id')
-      .where({ 's.driver_id': ctx.session.driverId, 's.date': today(), 's.status': 'present' }).whereNull('s.odometer_end')
-      .select('v.gov_number', 'v.model').first()
-    if (sh?.gov_number) veh = `\n🚐 ${vehLabel(sh)}`
+  if (sh?.vehicle_id) {
+    const v = await db('vehicles').where({ id: sh.vehicle_id }).first()
+    if (v?.gov_number) veh = `\n🚐 ${vehLabel(v)}`
   }
   const status = onShift ? `✅ Вы на смене.${veh}` : '⬜ Вы не на смене.'
   await ctx.reply(greeting ? `${greeting}\n\n${status}` : status, { reply_markup: menuKeyboard(onShift) })
@@ -374,6 +375,7 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
     if (data === 'noop') return
     if (data === 'menu') {
       if (!ctx.session.authed) return ctx.reply('Сначала войдите: /start')
+      ctx.session.step = null // возврат в меню отменяет незавершённый ввод
       return sendMenu(ctx)
     }
     if (!ctx.session.authed) return ctx.reply('Сначала войдите: /start')
@@ -384,6 +386,7 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
       return ctx.reply('Этот раздел пока в разработке.')
     }
     if (data === 'shift') {
+      if (await isOnShift(driverId)) return ctx.reply('Сначала завершите смену.')
       // Сначала выбор машины, потом пробег.
       const vehicles = await db('vehicles').where({ status: 'active' }).orderBy('gov_number')
       if (!vehicles.length) return ctx.reply('Нет доступных машин. Обратитесь к менеджеру.')
@@ -396,12 +399,24 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
       return ctx.reply('🚐 Выберите машину для смены:', { reply_markup: kb })
     }
     if (data.startsWith('veh:')) {
+      if (await isOnShift(driverId)) return ctx.reply('Сначала завершите смену.')
       const vehicleId = Number(data.slice(4))
       const v = await db('vehicles').where({ id: vehicleId }).first()
       ctx.session.data = { vehicleId }; ctx.session.step = 'odo_start'
       return ctx.reply(`Машина: ${vehLabel(v)}. Теперь введите пробег на старте смены (км):`)
     }
-    if (data === 'fin') { ctx.session.step = 'odo_end'; return ctx.reply('Введите пробег в конце смены (км):') }
+    if (data === 'fin') {
+      if (!(await isOnShift(driverId))) return ctx.reply('Вы не на смене.')
+      ctx.session.data = {} // свежий шаг — подтверждение пробега не переносится
+      ctx.session.step = 'odo_end'
+      return ctx.reply('Введите пробег в конце смены (км):')
+    }
+    if (data === 'fuel') {
+      if (!(await isOnShift(driverId))) return ctx.reply('Вы не на смене — заправку отмечают на смене.')
+      ctx.session.data = {}
+      ctx.session.step = 'fuel'
+      return ctx.reply('Сколько литров заправили? Напишите число, например 20 или 15,5.')
+    }
     if (data === 'back') return goBack(ctx)
     if (data === 'tasks') return showScreen(ctx, 'tasks')
     if (data === 'tomorrow') return showScreen(ctx, 'tomorrow')
@@ -498,8 +513,14 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
     const text = ctx.message.text?.trim()
 
     if (step === 'odo_start') {
-      const km = parseInt(text, 10)
-      if (!Number.isFinite(km)) return ctx.reply('Введите число (км):')
+      const km = parseOdometer(text)
+      if (km == null) return ctx.reply('Введите целое число километров, например 56560:')
+      // Пробег меньше последнего известного у машины — переспросиваем один раз.
+      const chk = await checkOdometerStart(ctx.session.data?.vehicleId, km, { confirmed: !!ctx.session.data?.confirmed })
+      if (!chk.ok) {
+        ctx.session.data = { ...(ctx.session.data || {}), confirmed: true }
+        return ctx.reply(`У этой машины уже было ${chk.previous} км. Напишите пробег ещё раз — если верно, запишу.`)
+      }
       try {
         await goOnShift(driverId, { date: today(), vehicleId: ctx.session.data?.vehicleId ?? null, odometerStart: km })
       } catch (e) {
@@ -508,17 +529,43 @@ export function createBot(token = config.DRIVER_BOT_TOKEN) {
         throw e
       }
       ctx.session.step = null
+      await ctx.reply(`Выехали в ${hhmm()}, одометр ${km}.`)
       const drv = await db('drivers').where({ id: driverId }).first()
       return sendMenu(ctx, shiftGreeting(drv?.first_name || drv?.name))
     }
     if (step === 'odo_end') {
-      const km = parseInt(text, 10)
-      if (!Number.isFinite(km)) return ctx.reply('Введите число (км):')
-      try { await finishShift(driverId, { date: today(), odometerEnd: km }) }
+      const km = parseOdometer(text)
+      if (km == null) return ctx.reply('Введите целое число километров, например 56560:')
+      const open = await openShift(driverId)
+      if (!open) return ctx.reply('Вы не на смене.')
+      // Меньше старта — отказ всегда; подозрительно много за смену — переспрос один раз.
+      const chk = checkOdometerEnd(open, km, { confirmed: !!ctx.session.data?.confirmed })
+      if (!chk.ok && chk.code === 'below_start') {
+        return ctx.reply(`Пробег в конце не может быть меньше, чем на старте (${chk.start}). Напишите ещё раз.`)
+      }
+      if (!chk.ok) {
+        ctx.session.data = { ...(ctx.session.data || {}), confirmed: true }
+        return ctx.reply(`Получается ${chk.km} км за смену — верно? Напишите пробег ещё раз.`)
+      }
+      try { await finishShift(driverId, { odometerEnd: km }) }
       catch { return ctx.reply('Вы не на смене.') }
       ctx.session.step = null
+      await ctx.reply(`Смена завершена: ${hhmm()}, одометр ${km}, за смену ${km - open.odometer_start} км.`)
       const drvEnd = await db('drivers').where({ id: driverId }).first()
       return sendMenu(ctx, shiftFarewell(drvEnd?.first_name || drvEnd?.name))
+    }
+    if (step === 'fuel') {
+      const litres = parseLitres(text)
+      if (litres == null) return ctx.reply('Нужно число литров, например 20 или 15,5. Напишите ещё раз.')
+      let row
+      try { row = await addFuel(driverId, litres) }
+      catch { return ctx.reply('Вы не на смене — заправку отмечают на смене.') }
+      ctx.session.step = null
+      // {литры} — как ввёл водитель (точку показываем запятой); {сумма} — итог из БД без нулей.
+      const shown = String(text).replace('.', ',')
+      const total = String(Number(row.fuel_added)).replace('.', ',')
+      await ctx.reply(`Заправка записана: ${shown} л. За смену всего ${total} л.`)
+      return sendMenu(ctx)
     }
     // «Другое»: первое сообщение — текст причины (комментарий участка); затем переходим к пруфу.
     if (step === 'fail_reason') {
