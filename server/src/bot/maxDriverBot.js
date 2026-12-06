@@ -470,7 +470,13 @@ export function createMaxDriverBot(token) {
     if (step === 'odo_start') {
       const km = parseInt(text, 10)
       if (!Number.isFinite(km)) return ctx.reply('Введите число (км):')
-      await goOnShift(driverId, { date: today(), vehicleId: ctx.session.data?.vehicleId ?? null, odometerStart: km })
+      try {
+        await goOnShift(driverId, { date: today(), vehicleId: ctx.session.data?.vehicleId ?? null, odometerStart: km })
+      } catch (e) {
+        if (e?.message === 'already_on_shift') return ctx.reply('Сначала завершите смену.')
+        if (e?.message === 'shift_closed') return ctx.reply('За сегодня смена уже завершена. Нужно исправить пробег — напишите менеджеру.')
+        throw e
+      }
       ctx.session.step = null
       const drv = await db('drivers').where({ id: driverId }).first()
       return sendMenu(ctx, shiftGreeting(drv?.first_name || drv?.name))

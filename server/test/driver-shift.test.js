@@ -33,22 +33,45 @@ describe('driverShift', () => {
   it('finishShift пишет odometer_end', async () => {
     const d = await mkDriver(); const v = await mkVehicle()
     await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
-    const row = await finishShift(d.id, { date: DATE, odometerEnd: 1620 })
+    const row = await finishShift(d.id, { odometerEnd: 1620 })
     expect(row.odometer_end).toBe(1620)
   })
 
   it('finishShift без выхода на смену → 409', async () => {
     const d = await mkDriver()
-    await expect(finishShift(d.id, { date: DATE, odometerEnd: 50 })).rejects.toThrow()
+    await expect(finishShift(d.id, { odometerEnd: 50 })).rejects.toThrow()
   })
 
-  it('повторный выход в тот же день после завершения сбрасывает odometer_end (снова «на смене»)', async () => {
+  it('повторный выход при открытой смене → 409 already_on_shift, старт не перезаписан', async () => {
     const d = await mkDriver(); const v = await mkVehicle()
     await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
-    await finishShift(d.id, { date: DATE, odometerEnd: 1620 })
-    // снова вышел на смену в тот же день — odometer_end должен обнулиться, статус present
-    const row = await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1700 })
-    expect(row.status).toBe('present')
-    expect(row.odometer_end).toBeNull()
+    await expect(goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1700 }))
+      .rejects.toMatchObject({ status: 409, message: 'already_on_shift' })
+    expect((await db('shifts').where({ driver_id: d.id }).first()).odometer_start).toBe(1500)
+  })
+
+  it('повторный выход после завершения смены → 409 shift_closed, конец сохранён', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
+    await finishShift(d.id, { odometerEnd: 1620 })
+    await expect(goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1700 }))
+      .rejects.toMatchObject({ status: 409, message: 'shift_closed' })
+    expect((await db('shifts').where({ driver_id: d.id }).first()).odometer_end).toBe(1620)
+  })
+
+  it('finishShift находит открытую смену за прошлый день', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    await goOnShift(d.id, { date: '2026-06-08', vehicleId: v.id, odometerStart: 1500 })
+    const row = await finishShift(d.id, { odometerEnd: 1620 })
+    expect(row.date).toBe('2026-06-08')
+    expect(row.odometer_end).toBe(1620)
+  })
+
+  it('повторное завершение → 409 not_on_shift, конец не перезаписан', async () => {
+    const d = await mkDriver(); const v = await mkVehicle()
+    await goOnShift(d.id, { date: DATE, vehicleId: v.id, odometerStart: 1500 })
+    await finishShift(d.id, { odometerEnd: 1620 })
+    await expect(finishShift(d.id, { odometerEnd: 1700 })).rejects.toMatchObject({ status: 409, message: 'not_on_shift' })
+    expect((await db('shifts').where({ driver_id: d.id }).first()).odometer_end).toBe(1620)
   })
 })
