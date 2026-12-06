@@ -34,6 +34,9 @@ services:
     restart: unless-stopped
     command: npm run bot
     env_file: ./server/.env.production
+    # Пояс нужен, чтобы бот считал «сегодня» по Москве; в api его не ставим — время читается из базы
+    environment:
+      - TZ=Europe/Moscow
     # Telegram только по IPv4 (см. api): без этого long-polling getUpdates виснет —
     # резолвер отдаёт IPv6, а маршрут до него мёртв.
     extra_hosts:
@@ -66,6 +69,9 @@ services:
     restart: unless-stopped
     command: npm run max-bot
     env_file: ./server/.env.production
+    # Пояс нужен, чтобы бот считал «сегодня» по Москве; в api его не ставим — время читается из базы
+    environment:
+      - TZ=Europe/Moscow
     depends_on:
       - api
     volumes:

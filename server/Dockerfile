@@ -5,6 +5,7 @@ WORKDIR /app
 
 # Зависимости (только prod) — отдельным слоем для кэша
 COPY package.json package-lock.json ./
+RUN apk add --no-cache tzdata
 RUN npm ci --omit=dev
 
 # Исходники
