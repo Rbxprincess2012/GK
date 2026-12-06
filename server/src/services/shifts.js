@@ -13,8 +13,15 @@ export function range(from, to) {
   return db('shifts').whereBetween('date', [from, to]).orderBy(['date', 'driver_id'])
 }
 
-export function removeShift({ driver_id, date, shift_type }) {
-  return db('shifts').where({ driver_id, date, shift_type }).del()
+// Смену, начатую водителем в боте (есть пробег), не удаляем — возвращаем в «Смена» (present)
+export async function removeShift({ driver_id, date, shift_type }) {
+  const row = await db('shifts').where({ driver_id, date, shift_type }).first()
+  if (!row) return
+  if (row.odometer_start != null && row.odometer_start !== '') {
+    await db('shifts').where({ driver_id, date, shift_type }).update({ status: 'present' })
+  } else {
+    await db('shifts').where({ driver_id, date, shift_type }).del()
+  }
 }
 
 // По умолчанию КАЖДЫЙ активный водитель на смене. Отсутствие отмечается вручную

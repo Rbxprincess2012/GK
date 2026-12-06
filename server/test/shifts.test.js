@@ -3,6 +3,7 @@ import request from 'supertest'
 import { createApp } from '../src/app.js'
 import { db } from '../src/db.js'
 import { resetDb } from './reset.js'
+import { removeShift } from '../src/services/shifts.js'
 
 const app = createApp()
 beforeEach(resetDb)
@@ -34,5 +35,17 @@ describe('shifts', () => {
     expect(res.status).toBe(200)
     expect(res.body).toHaveLength(1)
     expect(res.body[0].name).toBe('Петров')
+  })
+
+  it('удаление не трогает смену с пробегом: возвращает status present', async () => {
+    const d = await driver('Иванов')
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-03', shift_type: 'day', status: 'present', odometer_start: 5000 })
+    await db('shifts').insert({ driver_id: d.id, date: '2026-06-04', shift_type: 'day', status: 'absent' })
+    await removeShift({ driver_id: d.id, date: '2026-06-03', shift_type: 'day' })
+    await removeShift({ driver_id: d.id, date: '2026-06-04', shift_type: 'day' })
+    const withOdo = await db('shifts').where({ driver_id: d.id, date: '2026-06-03' }).first()
+    expect(withOdo.status).toBe('present')
+    expect(withOdo.odometer_start).toBe(5000)
+    expect(await db('shifts').where({ driver_id: d.id, date: '2026-06-04' })).toHaveLength(0)
   })
 })
